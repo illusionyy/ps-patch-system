@@ -131,7 +131,7 @@ static std::string he(const std::string& s)
     {
         if (c > 127)
         {
-            o += '?';
+            o += (char)c;
             continue;
         }
         switch (c)
