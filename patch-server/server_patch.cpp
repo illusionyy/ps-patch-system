@@ -117,9 +117,28 @@ struct dynlib_list
 #endif
 };
 #if defined(__PROSPERO__)
-static void do_120hz_patch(const pid_t pid, dynlib_list& info_list, patch_120hz::patch_120hz_context& hfr)
+// LISTA BLANCA 120Hz: solo estos TitleID reciben el parche
+static bool is_120hz_whitelisted(const uint32_t id)
 {
-    const bool enabled = apply_120hz_enabled();
+    switch (id)
+    {
+        case sid("PPSA38500"):   // <-- TU JUEGO DE PS5
+        case sid():   // <-- TU JUEGO DE PS4
+        {
+            return true;
+        }
+        default:
+        {
+            break;
+        }
+    }
+    return false;
+}
+
+static void do_120hz_patch(const pid_t pid, dynlib_list& info_list, patch_120hz::patch_120hz_context& hfr, const uint32_t id_h)
+{
+    const bool enabled = apply_120hz_enabled() && is_120hz_whitelisted(id_h);
+
     if (!g_patch_registry.m_hfr_patched && enabled)
     {
         constexpr auto videoOut_h = sid("libSceVideoOut.sprx");
@@ -188,7 +207,7 @@ static void run_prx_load_patch(const client_data& read_client, const uint32_t id
                     if (!g_patch_registry.is_patched(read_client.clientPid, module_handle, prx_base_h))
                     {
 #if defined(__PROSPERO__)
-                        do_120hz_patch(read_client.clientPid, info_list, hfr);
+                        do_120hz_patch(read_client.clientPid, info_list, hfr, id_h);
 #endif
                         {
                             switch (prx_base_h)
