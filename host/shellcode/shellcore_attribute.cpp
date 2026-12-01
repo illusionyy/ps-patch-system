@@ -62,15 +62,19 @@ static uintptr_t get_ps5_attr()
 {
     switch (get_fw(is_ps5))
     {
-        case 0x100 ... 0x1060:
+        case 0x100 ... 0x114:
+        {
+            return 0x21c;
+        }
+        case 0x200 ... 0x1060:
         {
             return 0x26c;
         }
-        case 0x1100 ... 0x1300:
+        case 0x1100 ... 0x1270:
         {
             return 0x1f4;
         }
-        // 13.20 or newer
+        // 13.00 or newer
         default:
         {
             return 0x214;
