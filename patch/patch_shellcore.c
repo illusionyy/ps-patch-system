@@ -366,19 +366,21 @@ static void patchGetAppInfoSfo(patch_frame_context* frame, const dynlib_info* ob
     char patch_buf[MAX_PATH + 1] = {};
     make_backup_buf(sfo_backup, 5);
 
-    static const struct pattern_entry ps4_patterns[] = {
-        {"49 8b 76 10 48 8b 55 ? 4c 89 ff e8 ? ? ? ? 85 c0", 11},
+    struct sfo_pattern_entry { const char* pattern; size_t offset; bool four_args; };
+    static const struct sfo_pattern_entry ps4_patterns[] = {
+        {"49 8b 76 10 48 8b 55 ? 4c 89 ff e8 ? ? ? ? 85 c0", 11, false},
     };
 
-    static const struct pattern_entry ps5_patterns[] = {
-        {"e8 ? ? ? ? 48 8b 85 ? ? ? ? 4c 89 ? ? 89 ? 48 8b 70 10 e8 ? ? ? ?", 22},             // 4.00-6.00 & 8.00
-        {"49 8b 76 10 4c 89 ef 4c 89 e2 e8 ? ? ? ? 85 c0 0f 89", 10},                          // 7.00
-        {"48 8b 85 ? ? ? ? 48 8d 75 ? 4c 89 ef 4c 89 ? 48 8b 50 10 e8 ? ? ? ? 41 89 ?", 21},   // 9.00+ - 10.00+
-        {"49 8b 55 10 48 8b bd ? ? ? ? 48 8d 75 ? 4c 89 e1 e8 ? ? ? ? 41 89 c6", 18},          // 11.00+
-        {"49 8b 55 10 48 8b bd ? ? ? ? 48 8b 8d ? ? ? ? 48 8d 75 ? e8 ? ? ? ? 41 89 c6", 22},  // 12.00+
+    static const struct sfo_pattern_entry ps5_patterns[] = {
+        {"e8 ? ? ? ? 48 8b 85 ? ? ? ? 4c 89 ? ? 89 ? 48 8b 70 10 e8 ? ? ? ?", 22, false},             // 3.00-8.60
+        {"49 8b 76 10 4c 89 ef 4c 89 e2 e8 ? ? ? ? 85 c0 0f 89", 10, false},                     // 7.xx
+        {"48 8b 85 ? ? ? ? 48 8d 75 ? 4c 89 ef 4c 89 ? 48 8b 50 10 e8 ? ? ? ? 41 89 ?", 21, true},   // 9.00-10.60
+        {"49 8b 55 10 48 8b bd ? ? ? ? 48 8d 75 ? 4c 89 e1 e8 ? ? ? ? 41 89 c6", 18, true},          // 11.00+
+        {"49 8b 55 10 48 8b bd ? ? ? ? 48 8b 8d ? ? ? ? 48 8d 75 ? e8 ? ? ? ? 41 89 c6", 22, true},  // 12.00+
+        {"49 8b 76 10 48 8b bd ? ? ? ? 4c 89 e2 e8 ? ? ? ? 85 c0 0f 89 5d 03 00 00", 14, false}, // 1.00-2.70
     };
 
-    const struct pattern_entry* patterns = is_ps4 ? ps4_patterns : ps5_patterns;
+    const struct sfo_pattern_entry* patterns = is_ps4 ? ps4_patterns : ps5_patterns;
     const size_t pattern_count = is_ps4 ? _countof(ps4_patterns) : _countof(ps5_patterns);
 
     for (size_t idx = 0; idx < pattern_count; idx++)
@@ -408,7 +410,7 @@ static void patchGetAppInfoSfo(patch_frame_context* frame, const dynlib_info* ob
 
         if (call_to_getappinfo)
         {
-            is_new_fw_ps5 = idx > 1;
+            is_new_fw_ps5 = patterns[idx].four_args;
             break;
         }
     }
