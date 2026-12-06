@@ -38,7 +38,70 @@ struct pattern_entry
 {
     const char* pattern;
     size_t offset;
+    // Used only by patchGetAppInfoSfo. Other tables leave it zero (false).
+    bool four_args;
 };
+
+/**
+ * Find the first pattern that matches, cache first.
+ * Pass 1 restores a cached result for any idx, pass 2 scans only if no idx was cached,
+ * so patterns known to fail on this firmware are not rescanned on every load.
+ * On success, returns the idx and leaves patch_buf and backup set for that idx.
+ * out_cached may be NULL. Returns -1 if no pattern matched.
+ **/
+static ssize_t find_cached_or_scan(const pid_t pid,
+                                   const uintptr_t mapbase,
+                                   const size_t mapsize,
+                                   const char* key,
+                                   const struct pattern_entry* patterns,
+                                   const size_t pattern_count,
+                                   char* patch_buf,
+                                   const size_t patch_buf_len,
+                                   void* backup,
+                                   const size_t backup_size,
+                                   const size_t backup_bytes_size,
+                                   uintptr_t* out_addr,
+                                   bool* out_cached)
+{
+    *out_addr = 0;
+    if (out_cached)
+    {
+        *out_cached = false;
+    }
+    for (size_t idx = 0; idx < pattern_count; idx++)
+    {
+        memset(patch_buf, 0, patch_buf_len + 1);
+        memset(backup, 0, backup_size);
+        gen_backup_path(key, patterns[idx].pattern, patterns[idx].offset, patch_buf, patch_buf_len);
+        if (restore_cached_backup(pid, mapbase, patch_buf, backup, backup_size, backup_bytes_size, out_addr, false) == 1)
+        {
+            debugf("%s: idx %ld cached %lx\n", key, idx, *out_addr);
+            if (out_cached)
+            {
+                *out_cached = true;
+            }
+            return (ssize_t)idx;
+        }
+    }
+    for (size_t idx = 0; idx < pattern_count; idx++)
+    {
+        const char* patten = patterns[idx].pattern;
+        const size_t patten_offset = patterns[idx].offset;
+        if (idx > 0)
+        {
+            debugf("%s: idx %ld not found, trying (\"%s\" + %ld)!\n", key, idx - 1, patten, patten_offset);
+        }
+        memset(patch_buf, 0, patch_buf_len + 1);
+        memset(backup, 0, backup_size);
+        gen_backup_path(key, patten, patten_offset, patch_buf, patch_buf_len);
+        *out_addr = pid_chunk_scan(pid, mapbase, mapsize, patten, patten_offset);
+        if (*out_addr)
+        {
+            return (ssize_t)idx;
+        }
+    }
+    return -1;
+}
 
 static void patchAppTimeoutForMonitoredProcs(const dynlib_info* obj, const pid_t pid)
 {
@@ -91,36 +154,19 @@ static void patchMountRoot(patch_frame_context* frame, const dynlib_info* obj, c
         {"8d 35 ? ? ? ? 48 8d 15 ? ? ? ? 48 8d 0d ? ? ? ? 4c 8d 8d ? ? ? ? 45 31 c0 6a 00 53 e8 ? ? ? ?", 33},                                       // 6.xx
         {"8d 35 ? ? ? ? 48 8d 15 ? ? ? ? 48 8d 0d ? ? ? ? 4c 8d 8d ? ? ? ? 45 31 c0 6a 00 48 8d 05 ? ? ? ? 50 e8 ? ? ? ?", 40},                      // 7.xx - 8.xx
     };
-    const size_t pattern_count = _countof(patterns);
-    for (size_t idx = 0; idx < pattern_count; idx++)
+    bool cached = false;
+    find_cached_or_scan(pid, mapbase, mapsize, FUNC_N(0), patterns, _countof(patterns), patch_buf, _countof_1(patch_buf), &sfo_backup, sizeof(sfo_backup), sizeof(sfo_backup.bytes), &timeout_branch, &cached);
+    if (cached)
     {
-        const char* patten = patterns[idx].pattern;
-        const size_t patten_offset = patterns[idx].offset;
-        if (idx > 0)
-        {
-            debugf("couldn't find mount root, trying (\"%s\" + %ld)!\n", patten, patten_offset);
-            memset(patch_buf, 0, sizeof(patch_buf));
-            memset(&sfo_backup, 0, sizeof(sfo_backup));
-        }
-        gen_backup_path(FUNC_N(0), patten, patten_offset, patch_buf, _countof_1(patch_buf));
-        const bool is_ptr = false;
-        if (restore_cached_backup(pid, mapbase, patch_buf, &sfo_backup, sizeof(sfo_backup), sizeof(sfo_backup.bytes), &timeout_branch, is_ptr) == 1)
-        {
-            target_branch = timeout_branch;
-            debugf("timeout_branch cached %lx, target_branch from backup %lx\n", timeout_branch, target_branch);
-        }
-        else
-        {
-            timeout_branch = pid_chunk_scan(pid, mapbase, mapsize, patten, patten_offset);
-            debugf("timeout_branch: %lx\n", timeout_branch);
-            if (timeout_branch)
-            {
-                target_branch = pid_read_call(pid, timeout_branch);
-            }
-        }
+        target_branch = timeout_branch;
+        debugf("timeout_branch cached %lx, target_branch from backup %lx\n", timeout_branch, target_branch);
+    }
+    else
+    {
+        debugf("timeout_branch: %lx\n", timeout_branch);
         if (timeout_branch)
         {
-            break;
+            target_branch = pid_read_call(pid, timeout_branch);
         }
     }
 
@@ -160,39 +206,13 @@ static void patchUpdateCheck(patch_frame_context* frame, const dynlib_info* obj,
         {"55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec ? 4c 8b 35 ? ? ? ? 4c 8d 2d ? ? ? ?"},             // 5.50
         {"55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec ? 4c 8b 2d ? ? ? ? 48 89 55 ? 4c 8d 35 ? ? ? ?"},  // 11.60-13.60
     };
-    const size_t pattern_count = _countof(patterns);
-    for (size_t idx = 0; idx < pattern_count; idx++)
+    const ssize_t idx = find_cached_or_scan(pid, mapbase, mapsize, FUNC_N(0), patterns, _countof(patterns), patch_buf, _countof_1(patch_buf), &sfo_backup, sizeof(sfo_backup), sizeof(sfo_backup.bytes), &timeout_branch, NULL);
+    debugf("preLaunchCheck: %lx\n", timeout_branch);
+    if (timeout_branch)
     {
-        const char* patten = patterns[idx].pattern;
-        const size_t patten_offset = patterns[idx].offset;
-        if (idx > 0)
-        {
-            debugf("couldn't find preLaunchCheck, trying (\"%s\" + %ld)!\n", patten, patten_offset);
-            memset(patch_buf, 0, sizeof(patch_buf));
-            memset(&sfo_backup, 0, sizeof(sfo_backup));
-        }
-        gen_backup_path(FUNC_N(0), patten, patten_offset, patch_buf, _countof_1(patch_buf));
-        const bool is_ptr = false;
-        if (restore_cached_backup(pid, mapbase, patch_buf, &sfo_backup, sizeof(sfo_backup), sizeof(sfo_backup.bytes), &timeout_branch, is_ptr) == 1)
-        {
-            target_branch = timeout_branch;
-            debugf("preLaunchCheck cached %lx, preLaunchCheck from backup %lx\n", timeout_branch, target_branch);
-        }
-        else
-        {
-            timeout_branch = pid_chunk_scan(pid, mapbase, mapsize, patten, patten_offset);
-            debugf("preLaunchCheck: %lx\n", timeout_branch);
-            if (timeout_branch)
-            {
-                target_branch = timeout_branch;
-            }
-        }
-        if (timeout_branch)
-        {
-            new_fw = idx > 0;
-            debugf("new_fw %d\n", new_fw);
-            break;
-        }
+        target_branch = timeout_branch;
+        new_fw = idx > 0;
+        debugf("new_fw %d\n", new_fw);
     }
 
     if (!timeout_branch)
@@ -366,12 +386,11 @@ static void patchGetAppInfoSfo(patch_frame_context* frame, const dynlib_info* ob
     char patch_buf[MAX_PATH + 1] = {};
     make_backup_buf(sfo_backup, 5);
 
-    struct sfo_pattern_entry { const char* pattern; size_t offset; bool four_args; };
-    static const struct sfo_pattern_entry ps4_patterns[] = {
+    static const struct pattern_entry ps4_patterns[] = {
         {"49 8b 76 10 48 8b 55 ? 4c 89 ff e8 ? ? ? ? 85 c0", 11, false},
     };
 
-    static const struct sfo_pattern_entry ps5_patterns[] = {
+    static const struct pattern_entry ps5_patterns[] = {
         {"e8 ? ? ? ? 48 8b 85 ? ? ? ? 4c 89 ? ? 89 ? 48 8b 70 10 e8 ? ? ? ?", 22, false},             // 3.00-8.60
         {"49 8b 76 10 4c 89 ef 4c 89 e2 e8 ? ? ? ? 85 c0 0f 89", 10, false},                     // 7.xx
         {"48 8b 85 ? ? ? ? 48 8d 75 ? 4c 89 ef 4c 89 ? 48 8b 50 10 e8 ? ? ? ? 41 89 ?", 21, true},   // 9.00-10.60
@@ -380,39 +399,14 @@ static void patchGetAppInfoSfo(patch_frame_context* frame, const dynlib_info* ob
         {"49 8b 76 10 48 8b bd ? ? ? ? 4c 89 e2 e8 ? ? ? ? 85 c0 0f 89 5d 03 00 00", 14, false}, // 1.00-2.70
     };
 
-    const struct sfo_pattern_entry* patterns = is_ps4 ? ps4_patterns : ps5_patterns;
+    const struct pattern_entry* patterns = is_ps4 ? ps4_patterns : ps5_patterns;
     const size_t pattern_count = is_ps4 ? _countof(ps4_patterns) : _countof(ps5_patterns);
 
-    for (size_t idx = 0; idx < pattern_count; idx++)
+    // some new firmware, this function chnaged, nyaa
+    const ssize_t idx = find_cached_or_scan(pid, mapbase, mapsize, FUNC_N(0), patterns, pattern_count, patch_buf, _countof_1(patch_buf), &sfo_backup, sizeof(sfo_backup), sizeof(sfo_backup.bytes), &call_to_getappinfo, NULL);
+    if (call_to_getappinfo)
     {
-        const char* patten = patterns[idx].pattern;
-        const size_t patten_offset = patterns[idx].offset;
-
-        if (idx > 0)
-        {
-            // some new firmware, this function chnaged, nyaa
-            debugf("couldn't find first call_to_getappinfo, trying (\"%s\" + %ld)!\n", patten, patten_offset);
-            memset(patch_buf, 0, sizeof(patch_buf));
-            memset(&sfo_backup, 0, sizeof(sfo_backup));
-        }
-
-        gen_backup_path(FUNC_N(0), patten, patten_offset, patch_buf, _countof_1(patch_buf));
-
-        const bool is_ptr = false;
-        if (restore_cached_backup(pid, mapbase, patch_buf, &sfo_backup, sizeof(sfo_backup), sizeof(sfo_backup.bytes), &call_to_getappinfo, is_ptr) == 1)
-        {
-            debugf("call_to_getappinfo cached %lx\n", call_to_getappinfo);
-        }
-        else
-        {
-            call_to_getappinfo = pid_chunk_scan(pid, mapbase, mapsize, patten, patten_offset);
-        }
-
-        if (call_to_getappinfo)
-        {
-            is_new_fw_ps5 = patterns[idx].four_args;
-            break;
-        }
+        is_new_fw_ps5 = patterns[idx].four_args;
     }
 
     printf("call_to_getappinfo: %lx is_new_fw_ps5 %d\n", call_to_getappinfo, is_new_fw_ps5);
