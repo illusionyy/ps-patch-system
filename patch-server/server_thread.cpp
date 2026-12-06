@@ -36,22 +36,42 @@
 #include <pthread.h>
 #include <pthread_np.h>
 
-#include "../shared/my_assert.h"
 #include "../shared/sys_state.h"
+#include "../shared/evlog.h"
 
 void run_elf_user_patch(client_data& read_client);
 
+/**
+ * Log a setup failure; only the first of a streak and then once a minute,
+ * so a port held by another process doesn't flood the log.
+ **/
+static void setup_failed(const char* what, size_t& streak)
+{
+    const int err = errno;
+    if (streak % 60 == 0)
+    {
+        evlog("server: %s failed (errno %d), retrying every second", what, err);
+    }
+    if (streak == 0)
+    {
+        errno = err;
+        ui_perror(what, ELF_NAME ": retrying every second.");
+    }
+    streak++;
+    sleep(1);
+}
+
 static void run_server(void)
 {
+    size_t streak = 0;
     while (1)
     {
         int lfd = 0;
         perror_on_less_zero(lfd = socket(AF_INET, SOCK_STREAM, 0), lfd);
         if (lfd < 0)
         {
-            ui_perror("socket", "failed to open socket, maybe not valid permission?");
-            assert_always((lfd < 0));
-            return;
+            setup_failed("socket", streak);
+            continue;
         }
         int opt = 1;
         int r = 0;
@@ -63,17 +83,19 @@ static void run_server(void)
         perror_on_less_zero(r = bind(lfd, (struct sockaddr*)&addr, sizeof(addr)), r);
         if (r < 0)
         {
-            ui_perror("bind", ELF_NAME ": Try starting server again.");
-            assert_always((r < 0));
-            return;
+            setup_failed("bind", streak);
+            close(lfd);
+            continue;
         }
         perror_on_less_zero(r = listen(lfd, 1), r);
         if (r < 0)
         {
-            ui_perror("listen", ELF_NAME ": Try starting server again.");
-            assert_always((r < 0));
-            return;
+            setup_failed("listen", streak);
+            close(lfd);
+            continue;
         }
+        evlog("server: listening on port %d", SERVER_PORT);
+        streak = 0;
         notify(ELF_NAME ": waiting for connection from shellcore...\n");
 
         while (1)
@@ -95,6 +117,7 @@ static void run_server(void)
             send(cfd, &client, sizeof(client), 0);
             close(cfd);
         }
+        evlog("server: accept failed (errno %d), rebinding", errno);
         close(lfd);
         sleep(1);
     }
