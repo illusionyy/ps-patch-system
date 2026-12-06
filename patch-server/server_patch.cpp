@@ -38,11 +38,15 @@
 #include <pthread_np.h>
 
 #include "../shared/my_assert.h"
+#include "../shared/evlog.h"
+#include "../shared/proc.h"
+#include "../shared/sys_state.h"
 
 #include "server_120hz_patch.hpp"
 #include "patch_web_xml.hpp"
 
 void patch_prx_load_for_signal(patch_frame_context& ctx, const client_data& read_client);
+uintptr_t hook_handshake_addr(const uintptr_t codebase);
 void upload_init_env_ptr(const uint32_t i, const client_data& read_client);
 
 static bool is_forbidden_app(const uint32_t name)
@@ -235,6 +239,24 @@ static void run_prx_load_patch(const client_data& read_client, const uint32_t id
     }
 }
 
+/**
+ * The libkernel object whose eh_frame holds the module-load hook:
+ * handle 0x2001, or 0x1 if that one has no eh_frame. Returns false if neither has one.
+ **/
+static bool hook_frame_obj(const pid_t pid, dynlib_obj_t* obj)
+{
+    for (const unsigned int handle : {0x2001u, 0x1u})
+    {
+        memset(obj, 0, sizeof(*obj));
+        kernel_dynlib_obj(pid, handle, obj);
+        if (obj->eh_frame && obj->eh_frame_size)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool has_libkernel_sys(const pid_t pid)
 {
     // kernel check for eh_frame tampering, not okay!
@@ -268,13 +290,7 @@ void run_elf_user_patch(client_data& read_client)
             if (enable_prx_patch)
             {
                 patch_frame_context libkernel_eh_frame_patch = {};
-                kernel_dynlib_obj(read_client.clientPid, 0x2001, &libkernel_eh_frame_patch.frame_info.obj);
-                if (!libkernel_eh_frame_patch.frame_info.obj.eh_frame || !libkernel_eh_frame_patch.frame_info.obj.eh_frame_size)
-                {
-                    memset(&libkernel_eh_frame_patch, 0, sizeof(libkernel_eh_frame_patch));
-                    kernel_dynlib_obj(read_client.clientPid, 0x1, &libkernel_eh_frame_patch.frame_info.obj);
-                }
-                if (libkernel_eh_frame_patch.frame_info.obj.eh_frame && libkernel_eh_frame_patch.frame_info.obj.eh_frame_size)
+                if (hook_frame_obj(read_client.clientPid, &libkernel_eh_frame_patch.frame_info.obj))
                 {
                     libkernel_eh_frame_patch.frame_start = libkernel_eh_frame_patch.frame_info.obj.eh_frame;
                     libkernel_eh_frame_patch.frame_size = libkernel_eh_frame_patch.frame_info.obj.eh_frame_size;
@@ -302,33 +318,102 @@ void run_elf_user_patch(client_data& read_client)
     }
 }
 
+// the hook's handshake block, __export_handshake in host/shellcode_gen.cpp
+struct hook_handshake
+{
+    uint32_t magic;
+    uint32_t req;  // bumped by the hook after each module load
+    uint32_t ack;  // written by us: every load up to this req is patched
+};
+#define HOOK_HANDSHAKE_MAGIC 0x48534b31  // "1KSH"
+
+/**
+ * The module-load hook bumps req, then sends SIGUSR2 every 100 ms until ack catches up,
+ * for at most ~2 s of its own running time. It never stops itself, so a lost signal
+ * or a dead patch-server costs it only that wait.
+ * We stop the game, patch it, write ack and resume it.
+ **/
 void run_patch(int signo, pid_t pid)
 {
-    client_data read_client = {};
-    app_info appinfo = {};
-    if (signo == SIGUSR2 && sceKernelGetAppInfo(pid, &appinfo) == 0)
+    if (signo != SIGUSR2)
     {
-        read_client.clientPid = pid;
+        return;
+    }
+    dynlib_obj_t obj = {};
+    hook_handshake hs = {};
+    if (!hook_frame_obj(pid, &obj))
+    {
+        evlog("handshake pid %d: no libkernel eh_frame", pid);
+        return;
+    }
+    const uintptr_t hs_addr = hook_handshake_addr(obj.eh_frame);
+    if (userland_copyout(pid, hs_addr, &hs, sizeof(hs)) != 0 || hs.magic != HOOK_HANDSHAKE_MAGIC)
+    {
+        // never write into a process that doesn't run the hook
+        evlog("handshake pid %d: no hook (magic 0x%x)", pid, hs.magic);
+        return;
+    }
+    if (hs.ack == hs.req)
+    {
+        // a re-send of a request already answered
+        return;
+    }
+    const int state = sys_state_current();
+    if (!sys_state_allows_patch(state))
+    {
+        // no ack: the hook retries, and in rest mode it is frozen anyway
+        printf("handshake pid %d: system state %s (%d), not patching\n", pid, sys_state_name(state), state);
+        return;
+    }
+    if (proc_is_stopped(pid) == 1)
+    {
+        // the hook never stops itself, so this stop is the system's (rest mode): leave it alone
+        evlog("handshake pid %d: stopped by someone else, not touching it", pid);
+        return;
+    }
+    if (kill(pid, SIGSTOP) != 0)
+    {
+        evlog("handshake pid %d: SIGSTOP failed (errno %d)", pid, errno);
+        return;
+    }
+    client_data read_client = {};
+    read_client.clientPid = pid;
+    app_info appinfo = {};
+    const bool got_info = sceKernelGetAppInfo(pid, &appinfo) == 0;
+    if (got_info)
+    {
         read_client.appid = appinfo.app_id;
         const auto id_hash = sid(appinfo.title_id);
         run_prx_load_patch(read_client, id_hash);
+    }
+    else
+    {
+        // still ack and resume it, a retry would fail the same way
+        evlog("handshake pid %d: sceKernelGetAppInfo failed, resuming without patching", pid);
+    }
+    // ack while it is still stopped: every module loaded up to req is patched now
+    const int ack_r = userland_copyin(pid, &hs.req, hs_addr + offsetof(hook_handshake, ack), sizeof(hs.req));
+    int r = 0;
+    perror_on_non_zero(r = kill(pid, SIGCONT), r);
+    if (r && proc_gone(pid))
+    {
+        evlog("handshake pid %d: exited before SIGCONT", pid);
+        return;
+    }
+    if (r)
+    {
+        notify(
+            "failed to send sigcont to pid %d\n"
+            "trying one more time.",
+            pid);
+        perror_on_non_zero(r = kill(pid, SIGCONT), r);
+        if (r)
         {
-            int r = 0;
-            perror_on_non_zero(r = kill(read_client.clientPid, SIGCONT), r);
-            if (r)
-            {
-                notify(
-                    "failed to send sigcont to pid %d\n"
-                    "trying one more time.",
-                    read_client.clientPid);
-                perror_on_non_zero(r = kill(read_client.clientPid, SIGCONT), r);
-                if (r)
-                {
-                    notify("somehow failed to sigcont pid %d again, killing it now!\n", read_client.clientPid);
-                    perror_on_non_zero(r = kill(read_client.clientPid, SIGKILL), r);
-                    // perror_on_non_zero(r = kill(read_client.clientPid, SIGTERM), r);
-                }
-            }
+            notify("somehow failed to sigcont pid %d again, killing it now!\n", pid);
+            perror_on_non_zero(r = kill(pid, SIGKILL), r);
+            // perror_on_non_zero(r = kill(pid, SIGTERM), r);
         }
     }
+    // log after SIGCONT, so the file write doesn't keep the game stopped
+    evlog("handshake pid %d %s: req %u answered (ack write %d)", pid, got_info ? appinfo.title_id : "?", hs.req, ack_r);
 }

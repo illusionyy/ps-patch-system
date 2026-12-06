@@ -449,9 +449,6 @@ static int build_usercode(std::string& SOURCE)
     payload_pid:
     movabs rax, -1
     ret
-    getpid:
-    movabs rax, -1
-    jmp rax
     kill:
     movabs rax, -1
     jmp rax
@@ -467,6 +464,28 @@ static int build_usercode(std::string& SOURCE)
     printf:
     movabs rax, -1
     jmp rax
+    usleep:
+    movabs rax, -1
+    jmp rax
+    # returns the new request number
+    handshake_begin:
+    mov eax, 1
+    lock xadd dword ptr [rip + __export_handshake_req], eax
+    inc eax
+    ret
+    handshake_acked:
+    mov eax, dword ptr [rip + __export_handshake_ack]
+    ret
+    # magic, req, ack: read and written by patch-server
+    # the magic is "1KSH": patch-server writes only if it is present
+    # no .align here: pad until __export_handshake_offset % 4 == 0, so lock xadd is not a split lock
+    .byte 0, 0, 0
+    __export_handshake:
+    .long 0x48534b31
+    __export_handshake_req:
+    .long 0
+    __export_handshake_ack:
+    .long 0
 )";
     try
     {
