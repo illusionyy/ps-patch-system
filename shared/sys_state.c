@@ -4,29 +4,60 @@
 
 int sceSystemStateMgrGetCurrentState(void);
 
-bool isPatchAllowed_(const char* user)
+int sys_state_current(void)
 {
-    // https://github.com/OSM-Made/Orbis-Suite/blob/67be2f38902df5010144f17f35d1a823ebb4238f/Playstation/OrbisAPIDaemon/SystemMonitor.cpp#L9
-    // https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/blob/0a1aaf9dd4a92695538bdeb09fb056d06dd11725/include/orbis/_types/sys_service.h#L108
-    enum
+    return sceSystemStateMgrGetCurrentState();
+}
+
+const char* sys_state_name(const int state)
+{
+    switch (state)
     {
-        INVALID_STATE = 0,
-        INITIALIZING = 10,
-        SHUTDOWN_ON_GOING = 100,
-        POWER_SAVING = 200,
-        SUSPEND_ON_GOING = 300,
-        MAIN_ON_STANDBY = 500,
-        WORKING = 1000,
-    };
-    const int r = sceSystemStateMgrGetCurrentState();
-    notify_(false, user, "sceSystemStateMgrGetCurrentState() %d 0x%08x\n", r, r);
-    switch (r)
+        case SYS_STATE_INVALID:
+        {
+            return "INVALID_STATE";
+        }
+        case SYS_STATE_INITIALIZING:
+        {
+            return "INITIALIZING";
+        }
+        case SYS_STATE_SHUTDOWN_ON_GOING:
+        {
+            return "SHUTDOWN_ON_GOING";
+        }
+        case SYS_STATE_POWER_SAVING:
+        {
+            return "POWER_SAVING";
+        }
+        case SYS_STATE_SUSPEND_ON_GOING:
+        {
+            return "SUSPEND_ON_GOING";
+        }
+        case SYS_STATE_MAIN_ON_STANDBY:
+        {
+            return "MAIN_ON_STANDBY";
+        }
+        case SYS_STATE_WORKING:
+        {
+            return "WORKING";
+        }
+        default:
+        {
+            break;
+        }
+    }
+    return "UNKNOWN";
+}
+
+bool sys_state_allows_patch(const int state)
+{
+    switch (state)
     {
-        case INITIALIZING:
-        case SHUTDOWN_ON_GOING:
-        case POWER_SAVING:
-        case SUSPEND_ON_GOING:
-        case MAIN_ON_STANDBY:
+        case SYS_STATE_INITIALIZING:
+        case SYS_STATE_SHUTDOWN_ON_GOING:
+        case SYS_STATE_POWER_SAVING:
+        case SYS_STATE_SUSPEND_ON_GOING:
+        case SYS_STATE_MAIN_ON_STANDBY:
         {
             return false;
         }
@@ -36,4 +67,11 @@ bool isPatchAllowed_(const char* user)
         }
     }
     return true;
+}
+
+bool isPatchAllowed_(const char* user)
+{
+    const int r = sys_state_current();
+    notify_(false, user, "sceSystemStateMgrGetCurrentState() %d 0x%08x\n", r, r);
+    return sys_state_allows_patch(r);
 }
