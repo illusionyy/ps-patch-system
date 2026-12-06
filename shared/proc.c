@@ -71,6 +71,45 @@ pid_t findpid(const char* procname)
     return pid;
 }
 
+#if !defined(SSTOP)
+#define SSTOP 4  // sys/proc.h, process debugging or suspension
+#endif
+// sys/proc.h p_flag bits, same on PS4 and PS5 kernels
+#define PROC_P_TRACED 0x00800
+#define PROC_P_WEXIT 0x02000
+#define PROC_P_STOPPED_SIG 0x20000
+
+int proc_is_stopped(const pid_t pid)
+{
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    size_t buf_size = 0;
+    if (sysctl(mib, _countof(mib), 0, &buf_size, 0, 0) || buf_size < sizeof(struct kinfo_proc))
+    {
+        return -1;
+    }
+    uint8_t* buf = (uint8_t*)malloc(buf_size);
+    if (!buf)
+    {
+        return -1;
+    }
+    int r = -1;
+    if (sysctl(mib, _countof(mib), buf, &buf_size, 0, 0) == 0 && buf_size >= sizeof(struct kinfo_proc))
+    {
+        const struct kinfo_proc* ki = (const struct kinfo_proc*)buf;
+        // SSTOP is also reported while a process exits (P_STOPPED_SINGLE)
+        // or sits in a debugger, count only a SIGSTOP of a live, untraced process
+        r = ki->ki_pid == pid && ki->ki_stat == SSTOP && (ki->ki_flag & PROC_P_STOPPED_SIG) &&
+            !(ki->ki_flag & (PROC_P_WEXIT | PROC_P_TRACED));
+    }
+    free(buf);
+    return r;
+}
+
+bool proc_gone(const pid_t pid)
+{
+    return kill(pid, 0) != 0 && errno == ESRCH;
+}
+
 void kill_last_pid(const char* procname)
 {
     pid_t pid = 0;
