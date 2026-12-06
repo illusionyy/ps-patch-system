@@ -66,8 +66,8 @@ void patch_prx_load_for_signal(patch_frame_context& ctx, const client_data& read
                 debugf("console_fd: %ld\n", console_fd);
                 memcpy(code_copy + payload_console_fd_offset, &console_fd, sizeof(console_fd));
                 static const struct sym_entry symlist[] = {
-                    sym(getpid, 0x2001),
                     sym(kill, 0x2001),
+                    sym(usleep, 0x2001),
                     sym(__sys_rdup, 0x2001),
                     sym(dup2, 0x2001),
                     sym(printf, 0x2),
@@ -92,6 +92,14 @@ void patch_prx_load_for_signal(patch_frame_context& ctx, const client_data& read
             }
         }
     }
+}
+
+/**
+ * Address of the hook's handshake block (__export_handshake), given the eh_frame it was installed at.
+ **/
+uintptr_t hook_handshake_addr(const uintptr_t codebase)
+{
+    return codebase + __export_handshake_offset;
 }
 
 void upload_init_env_ptr(const uint32_t i, const client_data& read_client)

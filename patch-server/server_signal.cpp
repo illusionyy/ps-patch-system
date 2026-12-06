@@ -38,6 +38,7 @@
 
 #include "../shared/my_assert.h"
 #include "../shared/sigqueue.h"
+#include "../shared/evlog.h"
 
 void run_patch(int signo, pid_t pid);
 
@@ -59,6 +60,7 @@ static void on_signal(const siginfo_t* si)
         case SIGTERM:
         {  // TODO
             notify("SIGTERM was raised, what do i do now? nya\n");
+            evlog("SIGTERM from pid %d, quitting", si->si_pid);
             quit = true;
             // exit(0);
             break;
@@ -80,6 +82,7 @@ void setup_main_thread(void)
         perror_on_less_zero(r = sigqueue_consume(&on_signal, 5 * 1000), r);
         if (r < 0)
         {
+            evlog("sigqueue_consume failed %d, main loop exiting", r);
             break;
         }
     }
