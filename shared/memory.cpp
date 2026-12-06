@@ -89,17 +89,30 @@ static size_t pattern_to_bytes(const char* pattern, std::vector<int16_t>& bytes)
     return bytes.size();
 }
 
-extern "C" uintptr_t PatternScan(const void* module_base, const uint64_t module_size, const char* signature, const uint64_t offset)
+extern "C" size_t PatternParse(const char* signature, int16_t* out, const size_t out_max)
 {
-    if (!module_base || !module_size)
+    std::vector<int16_t> pattern;
+    size_t patternLength = 0;
+    // called from C: an exception must not unwind past here
+    try
+    {
+        patternLength = pattern_to_bytes(signature, pattern);
+    }
+    catch (const std::exception&)
     {
         return 0;
     }
+    if (!patternLength || patternLength > out_max)
+    {
+        return 0;
+    }
+    memcpy(out, pattern.data(), patternLength * sizeof(*out));
+    return patternLength;
+}
 
-    std::vector<int16_t> pattern;
-    const size_t patternLength = pattern_to_bytes(signature, pattern);
-
-    if (!patternLength || patternLength > module_size)
+extern "C" uintptr_t PatternScanParsed(const void* module_base, const uint64_t module_size, const int16_t* pattern, const size_t patternLength, const uint64_t offset)
+{
+    if (!module_base || !module_size || !patternLength || patternLength > module_size)
     {
         return 0;
     }
