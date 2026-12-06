@@ -29,7 +29,7 @@ extern "C" int sceKernelGetProcessName(int pid, char* buf, const size_t nbuf);
 static void send_signal_to_payload(const pid_t payload_pid, client_data& data)
 {
     size_t retry = 0;
-    const size_t max_retry = 25;
+    const size_t max_retry = 15;
 
     for (; retry < max_retry; retry += 1)
     {
@@ -50,7 +50,7 @@ static void send_signal_to_payload(const pid_t payload_pid, client_data& data)
         {
             printf("[shellcore] server not up, retrying...\n");
             close(fd);
-            usleep(1000 * 1000);
+            usleep(200 * 1000);
             continue;
         }
 
