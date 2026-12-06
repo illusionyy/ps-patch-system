@@ -38,6 +38,7 @@
 
 #include "../shared/my_assert.h"
 #include "../shared/proc.h"
+#include "../shared/evlog.h"
 
 pid_t g_pid = 0;
 
@@ -68,6 +69,7 @@ int main(void)
     kill_last_pid(ELF_NAME);
     g_pid = getpid();
     printf("this elf pid %d\n", g_pid);
+    evlog(ELF_NAME " start, pid %d, built " DATE_TIME, g_pid);
     app_info inf = {};
     if (sceKernelGetAppInfo(g_pid, &inf) == 0)
     {
