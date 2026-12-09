@@ -6,7 +6,12 @@
 #include <sys/cdefs.h>
 
 __BEGIN_DECLS
-uintptr_t PatternScan(const void* module_base, const uint64_t module_size, const char* signature, const uint64_t offset);
+/**
+ * Parse a pattern such as "48 8b ? ?" into out (-1 is a wildcard).
+ * Returns the pattern length, or 0 if it is empty or longer than out_max.
+ **/
+size_t PatternParse(const char* signature, int16_t* out, const size_t out_max);
+uintptr_t PatternScanParsed(const void* module_base, const uint64_t module_size, const int16_t* pattern, const size_t patternLength, const uint64_t offset);
 uintptr_t pid_chunk_scan(const int pid, const uintptr_t mem_start, const uintptr_t mem_sz, const char* pattern, const size_t pattern_offset);
 uintptr_t pid_chunk_scan_data(const int pid, const uintptr_t mem_start, const uintptr_t mem_sz, const void* data, const size_t data_sz, const size_t pattern_offset);
 void hex_dump(const void* data, const size_t size, const uintptr_t real);

@@ -20,32 +20,89 @@
 #define UPDATE_NUM (128 * 1024)      // base num
 #define UPDATE_VER (UPDATE_NUM + 1)  // version num, change to invalidate cache
 
-int sceKernelUsleep(int);
+// bytes read per mdbg_copyout; consecutive chunks overlap by (pattern length - 1)
+// so a match crossing a chunk boundary is still found.
+#define SCAN_CHUNK_SIZE (64ul * 1024)
+// read size when a whole chunk fails
+#define SCAN_PAGE_SIZE (4ul * 1024)
+
+/**
+ * Read one scan chunk. If the whole read fails (an unreadable page in range),
+ * read it page by page and zero what can't be read,
+ * so one bad page doesn't hide the rest of the chunk.
+ * Returns 0 if any of it was read.
+ **/
+static int scan_copyout(const int pid, const uintptr_t addr, uint8_t* buf, const size_t len)
+{
+    if (userland_copyout(pid, addr, buf, len) == 0)
+    {
+        return 0;
+    }
+    int r = -1;
+    for (size_t off = 0; off < len;)
+    {
+        const uintptr_t page_end = ((addr + off) & ~(SCAN_PAGE_SIZE - 1)) + SCAN_PAGE_SIZE;
+        const size_t n = (page_end - (addr + off)) < (len - off) ? (page_end - (addr + off)) : (len - off);
+        if (userland_copyout(pid, addr + off, buf + off, n) == 0)
+        {
+            r = 0;
+        }
+        else
+        {
+            memset(buf + off, 0, n);
+        }
+        off += n;
+    }
+    return r;
+}
+
+/**
+ * Scan [mem_start, mem_start + mem_sz) of pid for a parsed pattern (-1 is a wildcard).
+ * Returns the match address + pattern_offset, or 0.
+ **/
+static uintptr_t pid_chunk_scan_parsed(const int pid, const uintptr_t mem_start, const uintptr_t mem_sz, const int16_t* pat, const size_t pat_len, const size_t pattern_offset)
+{
+    uintptr_t found = 0;
+    uint8_t* mem = (pat_len && pat_len <= SCAN_CHUNK_SIZE) ? malloc(SCAN_CHUNK_SIZE) : NULL;
+    if (!mem)
+    {
+        return 0;
+    }
+    const size_t step = SCAN_CHUNK_SIZE - (pat_len - 1);
+    for (size_t i = 0; i < mem_sz && mem_sz - i >= pat_len; i += step)
+    {
+        const size_t len = (mem_sz - i) < SCAN_CHUNK_SIZE ? (mem_sz - i) : SCAN_CHUNK_SIZE;
+        const uintptr_t chunk_start = mem_start + i;
+        if (scan_copyout(pid, chunk_start, mem, len) != 0)
+        {
+            continue;
+        }
+        const uintptr_t found_pattern = PatternScanParsed(mem, len, pat, pat_len, pattern_offset);
+        if (found_pattern)
+        {
+            const uintptr_t chunk_offset = found_pattern - (uintptr_t)mem;
+            found = chunk_start + chunk_offset;
+            debugf("found data at chunk loc 0x%lx offset 0x%lx result 0x%lx\n", chunk_start, chunk_offset, found);
+            break;
+        }
+    }
+    free(mem);
+    return found;
+}
 
 uintptr_t pid_chunk_scan_data(const int pid, const uintptr_t mem_start, const uintptr_t mem_sz, const void* data, const size_t data_sz, const size_t pattern_offset)
 {
-#define chunk_size (8ul * 1024)
     uintptr_t found = 0;
-    for (size_t i = 0; i < (mem_sz - chunk_size); i += chunk_size)
+    int16_t* pat = malloc(data_sz * sizeof(*pat));
+    if (pat)
     {
-        uint8_t mem[chunk_size];
-        const uintptr_t chunk_start = mem_start + i;
-        userland_copyout(pid, chunk_start, mem, sizeof(mem));
-        for (size_t j = 0; j < (chunk_size - data_sz); j++)
+        // raw bytes are a pattern with no wildcards
+        for (size_t i = 0; i < data_sz; i++)
         {
-            if (memcmp((void*)(mem + j), data, data_sz) == 0)
-            {
-                const uintptr_t chunk_offset = (uintptr_t)(mem + j) - (uintptr_t)mem;
-                const uintptr_t chunk_found = chunk_start + chunk_offset + pattern_offset;
-                found = chunk_found;
-                debugf("found data at chunk loc 0x%lx offset 0x%lx result 0x%lx\n",
-                       chunk_start,
-                       chunk_offset,
-                       chunk_found);
-                break;
-            }
+            pat[i] = ((const uint8_t*)data)[i];
         }
-        sceKernelUsleep(1);
+        found = pid_chunk_scan_parsed(pid, mem_start, mem_sz, pat, data_sz, pattern_offset);
+        free(pat);
     }
     if (!found)
     {
@@ -55,30 +112,18 @@ uintptr_t pid_chunk_scan_data(const int pid, const uintptr_t mem_start, const ui
             pid);
     }
     return found;
-#undef chunk_size
 }
 
 uintptr_t pid_chunk_scan(const int pid, const uintptr_t mem_start, const uintptr_t mem_sz, const char* pattern, const size_t pattern_offset)
 {
-#define chunk_size (8ul * 1024)
     uintptr_t found = 0;
-    for (size_t i = 0; i < (mem_sz - chunk_size); i += chunk_size)
+    const size_t pattern_max = strlen(pattern);
+    int16_t* pat = malloc((pattern_max + 1) * sizeof(*pat));
+    if (pat)
     {
-        uint8_t mem[chunk_size];
-        const uintptr_t chunk_start = mem_start + i;
-        userland_copyout(pid, chunk_start, mem, sizeof(mem));
-        // sys_proc_rw(pid, chunk_start, (const void*)mem, chunk_size, 0);
-        const uintptr_t mem_start = (uintptr_t)mem;
-        const uintptr_t found_pattern = PatternScan(mem, chunk_size, pattern, pattern_offset);
-        if (found_pattern)
-        {
-            const uintptr_t chunk_offset = found_pattern - mem_start;
-            const uintptr_t chunk_found = chunk_start + chunk_offset;
-            found = chunk_found;
-            debugf("found data at 0x%lx 0x%lx chunk loc 0x%lx offset 0x%lx\n", found_pattern, chunk_offset, chunk_start, chunk_found);
-            break;
-        }
-        sceKernelUsleep(10);
+        const size_t pat_len = PatternParse(pattern, pat, pattern_max);
+        found = pid_chunk_scan_parsed(pid, mem_start, mem_sz, pat, pat_len, pattern_offset);
+        free(pat);
     }
     if (!found)
     {
@@ -90,7 +135,6 @@ uintptr_t pid_chunk_scan(const int pid, const uintptr_t mem_start, const uintptr
             pid);
     }
     return found;
-#undef chunk_size
 }
 
 static int isprint(int c)
