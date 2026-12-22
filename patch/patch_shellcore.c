@@ -219,7 +219,8 @@ static void patchUpdateCheck(patch_frame_context* frame, const dynlib_info* obj,
 #endif
 }
 
-static void patchOnNewProcess(patch_frame_context* frame, const dynlib_info* obj, const pid_t pid)
+// returns true once the hook code is in place, other hooks jump into it
+static bool patchOnNewProcess(patch_frame_context* frame, const dynlib_info* obj, const pid_t pid)
 {
     if (!is_ps4)
     {
@@ -322,7 +323,7 @@ static void patchOnNewProcess(patch_frame_context* frame, const dynlib_info* obj
         }
         else
         {
-            return;
+            return false;
         }
         if (pOriginalNewProc)
         {
@@ -340,7 +341,7 @@ static void patchOnNewProcess(patch_frame_context* frame, const dynlib_info* obj
         else
         {
             notify(__FUNCTION__ ": failed to find pOriginalNewProc nya");
-            return;
+            return false;
         }
         const size_t nbytes = sizeof(code_copy);
         userland_copyin(pid, code_copy, codebase, nbytes);
@@ -349,11 +350,12 @@ static void patchOnNewProcess(patch_frame_context* frame, const dynlib_info* obj
         frame->frame_start += nbytes;
         frame->frame_consumed += nbytes;
         frame->frame_size -= nbytes;
+        return true;
     }
     else
     {
         notify(__FUNCTION__ ": failed to find original_newproc nya");
-        return;
+        return false;
     }
 }
 
@@ -545,8 +547,10 @@ void patchShellcore(const pid_t pid)
         const uintptr_t fb = obj.obj.eh_frame;
         const uintptr_t fs = obj.obj.eh_frame_size;
         patch_frame_context f = {.frame_base = fb, .frame_start = fb, .frame_size = fs};
-        patchOnNewProcess(&f, &obj, pid);
-        patchGetAppInfoSfo(&f, &obj, pid);
+        if (patchOnNewProcess(&f, &obj, pid))
+        {
+            patchGetAppInfoSfo(&f, &obj, pid);
+        }
     }
     func_ret(kill(pid, SIGCONT));
 }
