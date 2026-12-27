@@ -3,6 +3,8 @@
 #include "../shared/proc_rw.h"
 #include "../shared/notify.h"
 
+extern "C" int sceKernelUsleep(int);
+
 #if defined(__PROSPERO__)
 bool patch_120hz::patch_120hz_context::isUCC(const uint32_t name)
 {
@@ -28,58 +30,189 @@ bool patch_120hz::patch_120hz_context::isUCC(const uint32_t name)
     return false;
 }
 
-static void relocate_symbol_to_hook_(const int pid, const uintptr_t dst, const char* symbol, const dynlib_info& scan_mod, const uint32_t symbol_mod, const char* user)
+namespace
 {
-    const uintptr_t symbol_addr = kernel_dynlib_dlsym(pid, symbol_mod, symbol);
-    if (symbol_addr)
+// One imported function we want to redirect to our shellcode.
+struct hook_target
+{
+    const char* name;
+    uintptr_t real_addr;  // what the game's import slots currently point at
+    uintptr_t hook_addr;  // our replacement inside the uploaded shellcode
+    uint32_t patched;     // number of import slots redirected
+};
+
+constexpr size_t kScanChunk = 256 * 1024;
+constexpr size_t kScanPage = 0x1000;
+constexpr size_t kScanYieldEvery = 4 * 1024 * 1024;
+
+// Redirect every 8-byte aligned slot in [addr, addr + len) that holds a target's
+// real address. `len` must be a multiple of 8 and fit in `buf`.
+static void redirect_slots_in_block(const int pid, const uintptr_t addr, const size_t len, uint8_t* buf, hook_target* targets, const size_t target_n)
+{
+    if (userland_copyout(pid, addr, buf, len) != 0)
     {
-        // this is gonna hurt, nyaaa
-        const uintptr_t source_sym = pid_chunk_scan_data(pid, scan_mod.obj.mapbase, scan_mod.obj.mapsize, &symbol_addr, sizeof(symbol_addr), 0);
-        printf("module %s source_sym 0x%lx for %s\n", scan_mod.path, source_sym, symbol);
-        if (source_sym)
+        // Part of the block may be unmapped: retry it page by page.
+        if (len <= kScanPage)
         {
-            userland_copyin(pid, &dst, source_sym, sizeof(dst));
+            return;
         }
+        uintptr_t p = addr;
+        const uintptr_t end = addr + len;
+        while (p < end)
+        {
+            uintptr_t next = (p & ~(uintptr_t)(kScanPage - 1)) + kScanPage;
+            if (next > end)
+            {
+                next = end;
+            }
+            redirect_slots_in_block(pid, p, next - p, buf, targets, target_n);
+            p = next;
+        }
+        return;
     }
-    else
+    const uint64_t* slots = (const uint64_t*)buf;
+    const size_t slot_n = len / sizeof(uint64_t);
+    for (size_t i = 0; i < slot_n; i++)
     {
-        printf("can't find symbol %s with handle 0x%08x for %s\n", symbol, symbol_mod, user);
+        for (size_t t = 0; t < target_n; t++)
+        {
+            if (slots[i] == targets[t].real_addr)
+            {
+                const uintptr_t slot_addr = addr + i * sizeof(uint64_t);
+                if (userland_copyin(pid, &targets[t].hook_addr, slot_addr, sizeof(targets[t].hook_addr)) == 0)
+                {
+                    targets[t].patched++;
+                }
+                printf("redirected %s slot 0x%lx\n", targets[t].name, slot_addr);
+                break;
+            }
+        }
     }
 }
 
-#define relocate_symbol_to_hook(p, s, m, h) relocate_symbol_to_hook_(p, (codebase + sym_hook(s)), #s, m, h, FILE_FUNC_LINE)
+// Single pass over a memory range, checking all targets at once.
+static void redirect_slots_in_range(const int pid, const uintptr_t start, const size_t size, uint8_t* buf, hook_target* targets, const size_t target_n)
+{
+    // import slots are 8-byte aligned
+    uintptr_t p = (start + 7) & ~(uintptr_t)7;
+    const uintptr_t end = (start + size) & ~(uintptr_t)7;
+    size_t since_yield = 0;
+    while (p < end)
+    {
+        size_t len = end - p;
+        if (len > kScanChunk)
+        {
+            len = kScanChunk;
+        }
+        redirect_slots_in_block(pid, p, len, buf, targets, target_n);
+        p += len;
+        since_yield += len;
+        if (since_yield >= kScanYieldEvery)
+        {
+            since_yield = 0;
+            sceKernelUsleep(1);
+        }
+    }
+}
+
+static bool data_segment_valid(const dynlib_info& info)
+{
+    const uintptr_t map_start = info.obj.mapbase;
+    const uintptr_t map_end = info.obj.mapbase + info.obj.mapsize;
+    const uintptr_t data_start = info.obj.database;
+    const uintptr_t data_end = info.obj.database + info.obj.datasize;
+    return info.obj.datasize > 0 && data_start >= map_start && data_end <= map_end && data_end > data_start;
+}
+}  // namespace
 
 void patch_120hz::patch_120hz_context::apply_videoout_hooks()
 {
-    notify(__FUNCSIG__ ": searching for functions, this will take sometime...");
-    uint32_t modules[256] = {};
-    ssize_t mod_n = 0;
-    dynlib_info info_first = {};
-    const int rf = kernel_dynlib_info2(m_pid, 0, &info_first);
-    const ssize_t module_count = (ssize_t)kernel_dynlib_handle_list(m_pid, modules, _countof(modules));
-    if (rf == 0 && module_count > 0)
+    notify(__FUNCSIG__ ": searching for functions...");
+
+    // Resolve the real function addresses once, instead of once per module.
+    hook_target targets[4] = {};
+    size_t target_n = 0;
+    const auto add_target = [&](const char* name, const uint32_t lib_handle, const uintptr_t hook_addr)
     {
-        for (ssize_t i = mod_n; i < module_count; i++)
+        const uintptr_t real_addr = kernel_dynlib_dlsym(m_pid, lib_handle, name);
+        if (!real_addr)
         {
-            const uint32_t module_handle = modules[i];
-            if (module_handle == m_vo_handle)
+            printf("can't find symbol %s with handle 0x%08x\n", name, lib_handle);
+            return;
+        }
+        targets[target_n++] = {name, real_addr, hook_addr, 0};
+    };
+    add_target("sceVideoOutOpen", m_vo_handle, codebase + sym_hook(sceVideoOutOpen));
+    add_target("sceVideoOutRegisterBuffers", m_vo_handle, codebase + sym_hook(sceVideoOutRegisterBuffers));
+    if (m_vdec2)
+    {
+        add_target("sceVideodec2CreateDecoder", m_vdec2_handle, codebase + sym_hook(sceVideodec2CreateDecoder));
+        add_target("sceVideodec2DeleteDecoder", m_vdec2_handle, codebase + sym_hook(sceVideodec2DeleteDecoder));
+    }
+    if (target_n == 0)
+    {
+        notify(__FUNCSIG__ ": no VideoOut symbols found, skipping");
+        return;
+    }
+
+    uint8_t* buf = (uint8_t*)malloc(kScanChunk);
+    if (!buf)
+    {
+        notify(__FUNCSIG__ ": out of memory");
+        return;
+    }
+
+    uint32_t modules[256] = {};
+    const ssize_t module_count = (ssize_t)kernel_dynlib_handle_list(m_pid, modules, _countof(modules));
+    // Pass 1: import slots live in each module's data segment, which is far
+    // smaller than the whole module. Modules without valid data segment info
+    // are scanned in full.
+    for (ssize_t i = 0; i < module_count; i++)
+    {
+        if (modules[i] == m_vo_handle)
+        {
+            continue;
+        }
+        dynlib_info info = {};
+        if (kernel_dynlib_info2(m_pid, modules[i], &info) != 0)
+        {
+            continue;
+        }
+        if (data_segment_valid(info))
+        {
+            redirect_slots_in_range(m_pid, info.obj.database, info.obj.datasize, buf, targets, target_n);
+        }
+        else
+        {
+            redirect_slots_in_range(m_pid, info.obj.mapbase, info.obj.mapsize, buf, targets, target_n);
+        }
+    }
+
+    // Pass 2 (safety net): if the data segment scan hooked neither VideoOut
+    // function, scan every module in full, like the original code did.
+    bool fallback = false;
+    if (targets[0].patched == 0 && (target_n < 2 || targets[1].patched == 0))
+    {
+        fallback = true;
+        for (ssize_t i = 0; i < module_count; i++)
+        {
+            if (modules[i] == m_vo_handle)
             {
                 continue;
             }
             dynlib_info info = {};
-            int r = kernel_dynlib_info2(m_pid, module_handle, &info);
-            if (r == 0)
+            if (kernel_dynlib_info2(m_pid, modules[i], &info) == 0)
             {
-                relocate_symbol_to_hook(m_pid, sceVideoOutOpen, info, m_vo_handle);
-                relocate_symbol_to_hook(m_pid, sceVideoOutRegisterBuffers, info, m_vo_handle);
-                if (m_vdec2)
-                {
-                    relocate_symbol_to_hook(m_pid, sceVideodec2CreateDecoder, info, m_vdec2_handle);
-                    relocate_symbol_to_hook(m_pid, sceVideodec2DeleteDecoder, info, m_vdec2_handle);
-                }
+                redirect_slots_in_range(m_pid, info.obj.mapbase, info.obj.mapsize, buf, targets, target_n);
             }
         }
     }
+    free(buf);
+
+    printf("120hz hooks: sceVideoOutOpen %u, sceVideoOutRegisterBuffers %u%s\n",
+           targets[0].patched,
+           target_n > 1 ? targets[1].patched : 0,
+           fallback ? " (full scan fallback)" : "");
     notify(__FUNCSIG__ ": finalize");
 }
 
