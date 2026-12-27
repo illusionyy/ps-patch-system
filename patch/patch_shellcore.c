@@ -379,6 +379,7 @@ static void patchGetAppInfoSfo(patch_frame_context* frame, const dynlib_info* ob
         {"48 8b 85 ? ? ? ? 48 8d 75 ? 4c 89 ef 4c 89 ? 48 8b 50 10 e8 ? ? ? ? 41 89 ?", 21, true},   // 9.00-10.60
         {"49 8b 55 10 48 8b bd ? ? ? ? 48 8d 75 ? 4c 89 e1 e8 ? ? ? ? 41 89 c6", 18, true},          // 11.00+
         {"49 8b 55 10 48 8b bd ? ? ? ? 48 8b 8d ? ? ? ? 48 8d 75 ? e8 ? ? ? ? 41 89 c6", 22, true},  // 12.00+
+        {"49 8b 57 10 48 8b bd ? ? ? ? 4c 8d 73 10 48 8d 75 ? 4c 89 f1 e8 ? ? ? ? 41 89 c7", 22, true}, // 14.40+
         {"49 8b 76 10 48 8b bd ? ? ? ? 4c 89 e2 e8 ? ? ? ? 85 c0 0f 89 5d 03 00 00", 14, false}, // 1.00-2.70
     };
 
