@@ -3,3 +3,4 @@
 patch-server/usermode_prx_load.h linguist-generated
 patch/shellcore_onNewProcess.h linguist-generated
 patch-server/videoout_120hz.h linguist-generated
+*.dds filter=lfs diff=lfs merge=lfs -text
