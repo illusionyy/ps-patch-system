@@ -111,9 +111,15 @@ static void enableHFR(const char* title_id, ATTRIBUTE3& a3)
     dprintf("before (%s) pInfo->ps5.ATTRIBUTE3.all 0x%08x\n", title_id, a3.v);
     dprintf("before (%s) pInfo->ps5.ATTRIBUTE3.kHFR %d\n", title_id, a3.kHFR);
     dprintf("before (%s) pInfo->ps5.ATTRIBUTE3.kVRR %d\n", title_id, a3.kVRR);
-    a3.kHFR = a3.kVRR = true;
+    dprintf("before (%s) pInfo->ps5.ATTRIBUTE3.kVRRTypeB %d\n", title_id, a3.kVRRTypeB);
+    a3.kHFR = true;
+    if (!a3.kVRRTypeB)
+    {
+        a3.kVRR = true;
+    }
     dprintf("after (%s) pInfo->ps5.ATTRIBUTE3.kHFR %d\n", title_id, a3.kHFR);
     dprintf("after (%s) pInfo->ps5.ATTRIBUTE3.kVRR %d\n", title_id, a3.kVRR);
+    dprintf("after (%s) pInfo->ps5.ATTRIBUTE3.kVRRTypeB %d\n", title_id, a3.kVRRTypeB);
     dprintf("after (%s) pInfo->ps5.ATTRIBUTE3.all 0x%08x\n", title_id, a3.v);
 }
 
