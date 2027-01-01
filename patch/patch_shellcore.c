@@ -159,6 +159,7 @@ static void patchUpdateCheck(patch_frame_context* frame, const dynlib_info* obj,
     static const struct pattern_entry patterns[] = {
         {"55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec ? 4c 8b 35 ? ? ? ? 4c 8d 2d ? ? ? ?"},             // 5.50
         {"55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec ? 4c 8b 2d ? ? ? ? 48 89 55 ? 4c 8d 35 ? ? ? ?"},  // 11.60-13.60
+        {"55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec ? 4c 8b 3d ? ? ? ? 48 89 55 ? 4c 8d 35 ? ? ? ?"},  // 14.00
     };
     const size_t pattern_count = _countof(patterns);
     for (size_t idx = 0; idx < pattern_count; idx++)
