@@ -106,7 +106,7 @@ union ATTRIBUTE3
         uint32_t : 1;
         uint32_t : 1;
         uint32_t kVRR : 1;
-        uint32_t : 1;
+        uint32_t kVRRTypeB : 1;
         uint32_t : 1;
         uint32_t : 1;
         uint32_t : 1;
